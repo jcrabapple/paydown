@@ -301,7 +301,9 @@ function beforePaydayPanel(sts, refresh) {
     box.appendChild(el('<p class="small muted">Nothing is due before your next payday.</p>'));
     return panel;
   }
-  const isActionable = (o) => o.status === 'overdue' || o.status === 'due' || o.status === 'spread';
+  const mode = sts.sts_reserve_mode || 'minimums';
+  const isActionable = (o) => o.status === 'overdue' || o.status === 'due' || o.status === 'spread'
+    || (mode === 'with_plan' && o.status === 'covered');
   const actionable = obs.filter(isActionable);
   const settled = obs.filter((o) => !isActionable(o));
 
@@ -718,9 +720,11 @@ function upcomingPanel(upcoming) {
     }
     shown += 1;
     const isPayday = r.kind === 'payday';
+    const onCardPill = r.kind === 'subscription' && r.status === 'on_card'
+      ? ' <span class="pill off">on card</span>' : '';
     const li = el(`<li class="${isPayday ? 'up-payday' : ''}">
       <span class="grow"><span class="name">${esc(r.name)}</span>
-        <span class="pill ${isPayday ? 'extra' : 'off'}">${esc(KIND_LABEL[r.kind] || r.kind)}</span></span>
+        <span class="pill ${isPayday ? 'extra' : 'off'}">${esc(KIND_LABEL[r.kind] || r.kind)}</span>${onCardPill}</span>
       ${r.kind === 'card' && r.min_remaining_cents != null
         ? `<span class="num">${usd(r.min_remaining_cents)}${r.extra_remaining_cents > 0 ? `<br><span class="small muted">+${usd(r.extra_remaining_cents)} extra planned</span>` : ''}</span>`
         : `<span class="num">${usd(r.amount_cents)}</span>`}

@@ -174,6 +174,18 @@ def test_this_month_plan_emits_guidance_metadata():
     assert cu[3]["action"] == "pay_extra"
     assert "Custom priority #1" in cu[3]["reason"]
 
+    # When rank-1 card's minimum already covers balance + interest (extra == 0 on rank 1),
+    # extra goes to rank 2, and rank 3's reason must name rank 2, not rank 1.
+    min_eq_cards = [
+        {"id": 1, "name": "Tiny MinEq", "balance_cents": 5000, "apr": 0.0, "min_payment_cents": 5000, "priority": 0},
+        {"id": 2, "name": "Real Target", "balance_cents": 50000, "apr": 24.0, "min_payment_cents": 2000, "priority": 1},
+        {"id": 3, "name": "Low Card", "balance_cents": 80000, "apr": 10.0, "min_payment_cents": 3000, "priority": 2},
+    ]
+    p2 = {r["card_id"]: r for r in this_month_plan(min_eq_cards, 20000, "custom", MONTH)}
+    assert p2[1]["extra_cents"] == 0
+    assert p2[2]["action"] == "pay_extra"
+    assert "Real Target" in p2[3]["reason"]
+
 
 # --- API integration tests ------------------------------------------------------
 
@@ -250,6 +262,23 @@ def test_api_month_sts_upcoming_and_mobile_home_alignment(env):
     s_sp = c.get("/api/safe-to-spend", auth=AUTH).json()
     assert s_sp["safe_to_spend_cents"] == s_default["after_spending_cents"]
     assert s_sp["cash_total_cents"] - s_sp["total_deducted_cents"] == s_sp["safe_to_spend_cents"]
+
+    assert c.put("/api/settings", json={"sts_reserve_mode": "with_plan"}, auth=AUTH).status_code == 200
+    s_pl = c.get("/api/safe-to-spend", auth=AUTH).json()
+    assert s_pl["safe_to_spend_cents"] == s_default["after_plan_cents"]
+    assert s_pl["cash_total_cents"] - s_pl["total_deducted_cents"] == s_pl["safe_to_spend_cents"]
+
+    # Subscription paid_from updates and export/import roundtrips both new columns
+    sub_id = conv["id"]
+    upd = c.put(f"/api/subscriptions/{sub_id}", json={
+        "name": "Streaming", "amount_cents": 1500, "cycle": "monthly",
+        "next_date": "2026-10-06", "paid_from": "cash",
+    }, auth=AUTH)
+    assert upd.status_code == 200 and upd.json()["paid_from"] == "cash"
+    exported = c.get("/api/export", auth=AUTH).json()
+    assert c.post("/api/import", json=exported, auth=AUTH).status_code == 200
+    assert c.get("/api/settings", auth=AUTH).json()["sts_reserve_mode"] == "with_plan"
+    assert c.get("/api/subscriptions", auth=AUTH).json()["active"][0]["paid_from"] in ("cash", "card")
 
     assert c.put("/api/settings", json={"sts_reserve_mode": "bogus"}, auth=AUTH).status_code == 422
 

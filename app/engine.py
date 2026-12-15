@@ -351,17 +351,18 @@ def this_month_plan(
     row = res["schedule"][0]
     by_id = {c["id"]: c for c in cards}
     order = _strategy_order([dict(c) for c in cards if c["balance_cents"] > 0], strategy)
-    first_target_name = order[0]["name"] if order else None
-    any_extra = any(
-        (row["payments"].get(str(c["id"]), 0)
-         - min(min(c["min_payment_cents"], c["balance_cents"]), row["payments"].get(str(c["id"]), 0))) > 0
-        for c in order
-    )
+    extras_by_id = {}
+    for c in order:
+        pay = row["payments"].get(str(c["id"]), 0)
+        minimum = min(min(c["min_payment_cents"], c["balance_cents"]), pay)
+        extras_by_id[c["id"]] = pay - minimum
+    first_target_name = next((c["name"] for c in order if extras_by_id.get(c["id"], 0) > 0), None)
+    any_extra = first_target_name is not None
     plan = []
     for rank, c in enumerate(order, 1):
         pay = row["payments"].get(str(c["id"]), 0)
         minimum = min(min(c["min_payment_cents"], c["balance_cents"]), pay)
-        extra = pay - minimum
+        extra = extras_by_id[c["id"]]
         plan.append(
             {
                 "card_id": c["id"],
