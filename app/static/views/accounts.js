@@ -1,7 +1,7 @@
 // Accounts view: KPI strip, compact bank sync bar, credit cards grid, cash accounts.
 // Route: #/accounts (#/cards kept as an alias).
 
-import { api, errText, currentExtra } from '../api.js';
+import { api, errText } from '../api.js';
 import {
   usd, esc, el, field, moneyInput, openFormDialog, confirmDialog,
   parseCents, parseApr, errorBox, emptyState, monthName, errorBanner,
@@ -31,41 +31,47 @@ export async function accountsView(main) {
 
   main.appendChild(el('<div class="page-head"><h1>Accounts</h1></div>'));
 
-  // KPI strip: total card debt, counted cash, balance-weighted APR.
+  // KPI strip: total card debt, total minimums, weighted APR, counted cash.
   const openCards = cards.filter((c) => !c.closed);
   const debtCents = openCards.reduce((s, c) => s + (c.balance_cents || 0), 0);
+  const balCards = openCards.filter((c) => c.balance_cents > 0);
+  const minTotal = balCards.reduce((s, c) => s + Math.min(c.min_payment_cents || 0, c.balance_cents || 0), 0);
   const cashCents = cashAccounts.filter((a) => a.include_in_cash)
     .reduce((s, a) => s + (a.balance_cents || 0), 0);
-  const balCards = openCards.filter((c) => c.balance_cents > 0);
   const balTotal = balCards.reduce((s, c) => s + (c.balance_cents || 0), 0);
   const weightedApr = balTotal > 0
     ? balCards.reduce((s, c) => s + (c.balance_cents || 0) * Number(c.apr || 0), 0) / balTotal
     : 0;
+  const limCards = openCards.filter((c) => c.credit_limit_cents);
+  const limTotal = limCards.reduce((s, c) => s + c.credit_limit_cents, 0);
+  const utilNote = limTotal > 0
+    ? ` · ${(limCards.reduce((s, c) => s + (c.balance_cents || 0), 0) / limTotal * 100).toFixed(1)}% util`
+    : '';
   main.appendChild(el(`<section class="tiles">
-    <div class="tile"><span class="t-label">Total card debt</span><span class="t-value num">${usd(debtCents)}</span><span class="t-note">${openCards.length} open card${openCards.length === 1 ? '' : 's'}</span></div>
-    <div class="tile"><span class="t-label">Counted cash</span><span class="t-value num">${usd(cashCents)}</span><span class="t-note">${mainRows.length} active account${mainRows.length === 1 ? '' : 's'}</span></div>
+    <div class="tile"><span class="t-label">Total card debt</span><span class="t-value num">${usd(debtCents)}</span><span class="t-note">${openCards.length} open card${openCards.length === 1 ? '' : 's'}${utilNote}</span></div>
+    <div class="tile"><span class="t-label">Total minimums</span><span class="t-value num">${usd(minTotal)}</span><span class="t-note">per month across open balances</span></div>
     <div class="tile"><span class="t-label">Weighted APR</span><span class="t-value num">${weightedApr.toFixed(1)}%</span><span class="t-note">across open balances</span></div>
+    <div class="tile"><span class="t-label">Counted cash</span><span class="t-value num">${usd(cashCents)}</span><span class="t-note">${mainRows.length} active account${mainRows.length === 1 ? '' : 's'}</span></div>
   </section>`));
 
   // Bank sync panel (hidden entirely when Plaid is not configured / unavailable).
   await plaidPanel(main, cards, cashAccounts);
 
-  // Payoff months under the current strategy (best-effort; view still works without it).
-  let payoffById = new Map();
+  // Payoff months + per-card action guidance under the current strategy (best-effort).
+  const payoffById = new Map();
+  const planById = new Map();
   if (cards.length) {
     try {
-      const [settings, budgetBundle] = await Promise.all([
-        api.get('/api/settings'),
-        api.get(`/api/month/${todayMonth()}`),
-      ]);
-      const proj = await api.get(`/api/projection?extra=${currentExtra(settings, budgetBundle.budget)}` +
-        `&strategy=${encodeURIComponent(settings.strategy)}&lump=0`);
-      const sim = proj[settings.strategy] || proj.avalanche;
+      const monthBundle = await api.get(`/api/month/${todayMonth()}`);
+      for (const p of (monthBundle.plan || [])) planById.set(p.card_id, p);
+      const proj = monthBundle.projection || {};
+      const strat = (monthBundle.settings && monthBundle.settings.strategy) || 'avalanche';
+      const sim = proj[strat] || proj.avalanche;
       for (const c of (sim && sim.cards) || []) payoffById.set(c.id, c);
-    } catch { /* projection is decorative here */ }
+    } catch { /* projection/guidance is best-effort here */ }
   }
 
-  // Credit cards section (primary focus — above cash accounts, 2-column grid on desktop).
+  // Credit cards section (primary focus — sorted by active payoff priority).
   const panel = el('<section class="panel"><div class="section-head"><h2>Credit cards</h2>' +
     '<button class="btn primary small" data-add>Add card</button></div><div class="card-list cards-grid"></div></section>');
   main.appendChild(panel);
@@ -87,10 +93,28 @@ export async function accountsView(main) {
     });
   }
 
-  for (const card of cards) {
+  const rankOf = (c) => {
+    if (c.closed) return 20000 + c.id;
+    const pr = planById.get(c.id)?.priority_rank;
+    return pr != null ? pr : 10000 + c.id;
+  };
+  const sortedCards = cards.slice().sort((a, b) => rankOf(a) - rankOf(b));
+
+  for (const card of sortedCards) {
     const history = historyById.get(card.id) || [];
     const util = card.utilization_pct;
     const info = payoffById.get(card.id) || null;
+    const planRow = planById.get(card.id) || null;
+    let actionPill = '';
+    if (!card.closed && card.balance_cents > 0 && planRow) {
+      if (planRow.action === 'pay_extra') {
+        actionPill = planRow.priority_rank === 1
+          ? '<span class="pill extra">#1 Focus — pay extra</span>'
+          : '<span class="pill extra">Rollover — pay extra</span>';
+      } else if (planRow.action === 'minimum_only') {
+        actionPill = '<span class="pill off">Minimum only</span>';
+      }
+    }
     let payoffPill = '';
     if (card.balance_cents === 0) {
       payoffPill = '<span class="pill spending">Paid off</span>';
@@ -106,18 +130,21 @@ export async function accountsView(main) {
            <span class="small muted">${Number(prog).toFixed(0)}% paid since added</span>
          </div>`
       : '';
+    const lastHist = history.length ? history[history.length - 1] : null;
     const syncHtml = card.sync === 'plaid'
       ? `<div class="sync-line small muted">Synced · ${esc(syncedId(card))} · ${esc(relTime(card.last_synced_at))}</div>`
-      : '';
+      : (lastHist && lastHist.logged_on ? `<div class="sync-line small muted">Balance updated ${esc(dueDateLabel(lastHist.logged_on) || lastHist.logged_on)}</div>` : '');
     const dueHtml = card.next_due_date
       ? `<span><span class="k">Due</span> ${esc(dueDateLabel(card.next_due_date))}</span>`
       : (card.due_day ? `<span><span class="k">Due day</span> ${card.due_day}</span>` : '');
+    const sparkSvg = sparkline(history);
     const item = el(`<div class="card-item">
       <div class="card-head">
         <span class="cname">${esc(card.name)}</span>
         ${/^(credit card|card)$/i.test(card.name) ? '<button class="linklike rename-link" data-rename>Rename</button>' : ''}
         ${card.closed ? '<span class="pill off">closed</span>' : ''}
         ${card.bank_overdue ? '<span class="pill bad">Overdue</span>' : ''}
+        ${actionPill}
         ${payoffPill}
       </div>
       ${syncHtml}
@@ -126,28 +153,21 @@ export async function accountsView(main) {
         <span><span class="k">APR</span> ${Number(card.apr).toFixed(2)}% ${aprPill(card)}</span>
         <span><span class="k">Min</span> ${usd(card.min_payment_cents)} ${minPill(card)}</span>
         ${card.statement_balance_cents != null ? `<span><span class="k">Statement</span> ${usd(card.statement_balance_cents)}</span>` : ''}
-        ${card.credit_limit_cents ? `<span><span class="k">Utilization</span> ${util === null || util === undefined ? '—' : `${Number(util).toFixed(1)}%`}</span>` : ''}
+        ${card.credit_limit_cents ? `<span><span class="k">Limit</span> ${usd(card.credit_limit_cents)} · ${util === null || util === undefined ? '—' : `${Number(util).toFixed(1)}%`}</span>` : ''}
         ${dueHtml}
       </div>
       ${progHtml}
-      <div class="spark-wrap"></div>
+      ${sparkSvg ? `<div class="spark-wrap">${sparkSvg}<span class="small muted">Balance history (${history.length} snapshots)</span></div>` : ''}
       <div class="card-actions">
         <button class="btn small" data-edit>Edit</button>
         ${card.sync === 'plaid' ? '' : '<button class="btn small" data-balance>Update balance</button>'}
-        <button class="btn small danger" data-delete>Delete</button>
       </div>
     </div>`);
-    item.querySelector('.spark-wrap').innerHTML = sparkline(history);
     item.querySelector('[data-edit]').addEventListener('click', () => cardForm(card, refresh));
     const renameBtn = item.querySelector('[data-rename]');
     if (renameBtn) renameBtn.addEventListener('click', () => cardForm(card, refresh));
     const balBtn = item.querySelector('[data-balance]');
     if (balBtn) balBtn.addEventListener('click', () => balanceForm(card, refresh));
-    item.querySelector('[data-delete]').addEventListener('click', async () => {
-      if (!(await confirmDialog(`Delete "${card.name}" and its payment history? This cannot be undone.`))) return;
-      try { await api.del(`/api/cards/${card.id}`); } catch (e) { errorBanner(panel, errText(e)); return; }
-      refresh();
-    });
     list.appendChild(item);
   }
 
@@ -340,7 +360,10 @@ function cardForm(card, done) {
       ${field('Due day (optional)', `<input class="num-input" name="due_day" inputmode="numeric" value="${c.due_day ?? ''}" autocomplete="off">`, '1–31')}
       ${field('Priority (custom order)', '<input class="num-input" name="priority" inputmode="numeric" value="' + (c.priority ?? 0) + '">', 'Lower is paid first under the Custom strategy.')}
       ${card ? '<label class="field"><span class="lbl">Closed</span><input type="checkbox" name="closed"' + (c.closed ? ' checked' : '') + '><span class="hint">Closed / paid-off cards are hidden from the plan.</span></label>' : ''}
-      ${synced ? '<button type="button" class="btn danger" data-unlink>Unlink from bank</button>' : ''}
+      <div class="btn-row">
+        ${synced ? '<button type="button" class="btn danger" data-unlink>Unlink from bank</button>' : ''}
+        ${card ? '<button type="button" class="btn danger" data-delete-card>Delete card</button>' : ''}
+      </div>
     `,
     onSubmit: async (form) => {
       const name = form.elements.name.value.trim();
@@ -384,13 +407,13 @@ function cardForm(card, done) {
       }
     },
   });
-  if (synced) {
+  if (card) {
     // openFormDialog appends the dialog synchronously, so it is in the DOM now.
     const dlg = [...document.querySelectorAll('dialog.dlg')].pop();
-    const btn = dlg && dlg.querySelector('[data-unlink]');
-    if (btn) btn.addEventListener('click', async () => {
-      const errEl = dlg.querySelector('.form-err');
-      const showErr = (msg) => { errEl.textContent = msg; errEl.hidden = false; };
+    const errEl = dlg && dlg.querySelector('.form-err');
+    const showDlgErr = (msg) => { if (errEl) { errEl.textContent = msg; errEl.hidden = false; } };
+    const unlinkBtn = dlg && dlg.querySelector('[data-unlink]');
+    if (unlinkBtn) unlinkBtn.addEventListener('click', async () => {
       if (!(await confirmDialog(`Unlink “${c.name}” from your bank? Its balance will stop updating automatically.`))) return;
       try {
         const accounts = await api.get('/api/plaid/accounts');
@@ -398,9 +421,17 @@ function cardForm(card, done) {
         if (acct) await api.post(`/api/plaid/accounts/${acct.id}/unlink`);
         else await api.put(`/api/cards/${c.id}`, { sync: 'manual' });
       } catch (e) {
-        showErr(errText(e));
+        showDlgErr(errText(e));
         return;
       }
+      dlg.close();
+      done();
+    });
+    const delBtn = dlg && dlg.querySelector('[data-delete-card]');
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      if (!(await confirmDialog(`Delete "${c.name}" and its payment history? This cannot be undone.`))) return;
+      try { await api.del(`/api/cards/${c.id}`); }
+      catch (e) { showDlgErr(errText(e)); return; }
       dlg.close();
       done();
     });

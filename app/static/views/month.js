@@ -56,6 +56,10 @@ export async function monthView(main, month) {
 
   // Summary strip
   const isCurrent = month === todayISO().slice(0, 7);
+  const cs = bundle.cards_summary || null;
+  const debtTile = cs && cs.open_count > 0
+    ? `<div class="tile"><span class="t-label">Total card debt</span><span class="t-value">${usd(cs.total_balance_cents)}</span><span class="t-note">${cs.open_count} open · ${Number(cs.weighted_apr || 0).toFixed(1)}% avg APR · min ${usd0(cs.total_minimums_cents)}</span></div>`
+    : '';
   const tiles = el(`<div>
     <div class="month-head">
       <a class="month-arrow" href="#/month/${monthAdd(month, -1)}" aria-label="Previous month">‹</a>
@@ -64,6 +68,7 @@ export async function monthView(main, month) {
       ${!isCurrent ? `<a class="btn small ghost" href="#/month/${todayISO().slice(0, 7)}">Current month</a>` : ''}
     </div>
     <div class="tiles">
+      ${debtTile}
       <div class="tile"><span class="t-label">Income</span><span class="t-value">${usd(v('income_total_cents'))}</span></div>
       <div class="tile"><span class="t-label">Committed</span><span class="t-value">${usd(v('bills_total_cents') + v('spending_total_cents') + v('subscriptions_total_cents') + v('minimums_total_cents'))}</span><span class="t-note">bills ${usd0(v('bills_total_cents'))} · spend ${usd0(v('spending_total_cents'))} · subs ${usd0(v('subscriptions_total_cents'))} · min ${usd0(v('minimums_total_cents'))}</span></div>
       <div class="tile"><span class="t-label">Extra to cards</span><span class="t-value">${usd(v('extra_cents'))}</span></div>
@@ -98,6 +103,9 @@ export async function monthView(main, month) {
   if (!plan.length) {
     planPanel.appendChild(el('<p class="muted">No open card balances to pay down. 🎉</p>'));
   } else {
+    if (cs && cs.overpaid_off_plan_cents > 0) {
+      planPanel.appendChild(el(`<div class="banner note" role="status">${usd(cs.overpaid_off_plan_cents)} paid above plan on minimum-only card(s). Remaining targets on other cards stay fixed unless you adjust your extra override or cash sweep.</div>`));
+    }
     const paysByCard = new Map();
     for (const p of payments) {
       if (!paysByCard.has(p.card_id)) paysByCard.set(p.card_id, []);
@@ -116,19 +124,36 @@ export async function monthView(main, month) {
         ? `<span class="pill off">due ${esc(dueDateLabel(row.next_due_date))}</span>`
         : (row.due_day ? `<span class="pill off">due day ${row.due_day}</span>` : '');
       const done = remaining === 0 && paid > 0;
+      let guideBadge = '';
+      if (row.action === 'pay_extra') {
+        guideBadge = row.priority_rank === 1
+          ? '<span class="pill extra">#1 Focus — pay extra</span>'
+          : '<span class="pill extra">Rollover — pay extra</span>';
+      } else if (row.action === 'minimum_only') {
+        guideBadge = '<span class="pill off">Minimum only</span>';
+      }
+      const liveBal = row.current_balance_cents ?? row.balance_cents ?? (card ? card.balance_cents : null);
+      const aprVal = row.apr ?? (card ? card.apr : null);
+      const metaBits = [];
+      if (liveBal != null) metaBits.push(`Balance ${usd(liveBal)}`);
+      if (aprVal != null) metaBits.push(`${Number(aprVal).toFixed(2)}% APR`);
+      if (row.reason) metaBits.push(esc(row.reason));
       const li = el(`<div class="plan-row">
         <div class="plan-top">
           <span class="cname">${esc(row.name)}</span>
+          ${guideBadge}
           ${done ? '<span class="pill good">Done</span>' : ''}
           ${synced ? '<span class="pill off">synced</span>' : ''}
           ${dueHtml}
           <button class="btn ${done ? '' : 'primary'} small" data-log>Log payment</button>
         </div>
+        ${metaBits.length ? `<div class="plan-meta">${metaBits.join(' · ')}</div>` : ''}
         <div class="plan-nums">
+          <span><span class="k">Minimum</span> <span class="num">${usd(row.minimum_cents)}</span></span>
+          ${row.extra_cents > 0 ? `<span><span class="k">Extra</span> <strong class="num">+${usd(row.extra_cents)}</strong></span>` : ''}
           <span><span class="k">Recommended</span> <strong class="num">${usd(row.recommended_cents)}</strong></span>
-          ${row.extra_cents > 0 ? `<span class="pill extra">extra ${usd(row.extra_cents)}</span>` : ''}
           <span><span class="k">Paid</span> <span class="num">${usd(paid)}</span></span>
-          <span><span class="k">Remaining</span> <span class="num">${usd(remaining)}</span></span>
+          <span><span class="k">Remaining</span> <strong class="num">${usd(remaining)}</strong></span>
         </div>
         <progress max="100" value="${pct}" aria-label="Paid progress for ${esc(row.name)}"></progress>
         <ul class="pay-list"></ul>
@@ -142,8 +167,9 @@ export async function monthView(main, month) {
       }
       for (const p of pays) {
         const bankNote = p.transaction_id && p.note === 'From your bank';
+        const paidLabel = dueDateLabel(p.paid_on) || p.paid_on;
         const item = el(`<li><span class="amt num">${usd(p.amount_cents)}</span>
-          <span>paid ${esc(p.paid_on)}${p.note && !bankNote ? ` — ${esc(p.note)}` : ''}${p.transaction_id ? ' <span class="from-bank">from bank</span>' : ''}</span>
+          <span title="${esc(p.paid_on)}">paid ${esc(paidLabel)}${p.note && !bankNote ? ` — ${esc(p.note)}` : ''}${p.transaction_id ? ' <span class="from-bank">from bank</span>' : ''}</span>
           <span class="row-actions"><button class="linklike" data-del>delete</button></span></li>`);
         item.querySelector('[data-del]').addEventListener('click', async () => {
           if (!(await confirmDialog(
@@ -281,19 +307,20 @@ async function logPayment(row, remaining, month, refresh, synced = false) {
  */
 function cashPanel(cash, month, refresh) {
   const keeps = [];
-  keeps.push(`Keeps ${usd(cash.essentials_cents)} for the next month of bills, spending and minimums`);
-  if (cash.cash_floor_cents > 0) keeps.push(`a ${usd(cash.cash_floor_cents)} floor`);
-  if (cash.goals_set_aside_cents > 0) keeps.push(`+ ${usd(cash.goals_set_aside_cents)} set aside for goals`);
+  keeps.push(`${usd(cash.essentials_cents)} for a month of essentials`);
+  if (cash.cash_floor_cents > 0) keeps.push(`${usd(cash.cash_floor_cents)} cash floor`);
+  if (cash.goals_set_aside_cents > 0) keeps.push(`${usd(cash.goals_set_aside_cents)} set aside for goals`);
   if (cash.extra_remaining_cents > 0) keeps.push(`${usd(cash.extra_remaining_cents)} of unpaid extra`);
-  const keepsHtml = keeps.length > 1
-    ? `${esc(keeps[0])}, ${esc(keeps.slice(1).join(' and '))}.`
-    : `${esc(keeps[0])}.`;
+  const keepsList = keeps.length > 1
+    ? `${keeps.slice(0, -1).join(', ')}, and ${keeps[keeps.length - 1]}`
+    : keeps[0];
+  const keepsHtml = `Keeps ${esc(keepsList)}.`;
   const isCurrent = cash.is_current_month !== false;
   const covers = cash.months_covered == null
     ? ''
     : (Number(cash.months_covered) <= 0
-      ? '<p class="small muted">Cash doesn’t cover a month of essentials yet.</p>'
-      : `<p class="small muted">Covers ${esc(Number(cash.months_covered).toFixed(1))} month${Number(cash.months_covered) === 1 ? '' : 's'} of essentials.</p>`);
+      ? '<p class="small muted">Cash doesn’t cover a month of essentials yet (effective cash minus floor and unpaid extra, divided by monthly essentials).</p>'
+      : `<p class="small muted">Covers ${esc(Number(cash.months_covered).toFixed(1))} month${Number(cash.months_covered) === 1 ? '' : 's'} of essentials (effective cash minus floor and unpaid extra).</p>`);
   const appliedHtml = cash.applied_cents > 0
     ? `<p class="small muted">${usd(cash.applied_cents)} of spare cash applied to cards this month.</p>`
     : '';

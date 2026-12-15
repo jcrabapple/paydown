@@ -299,6 +299,43 @@ def compare(
     return out
 
 
+def _guidance_fields(c: dict, rank: int | None, strategy: str, minimum: int, extra: int,
+                     first_target_name: str | None, any_extra: bool) -> dict:
+    if c["balance_cents"] <= 0:
+        action = "paid_off"
+        reason = "Paid off"
+    elif extra > 0:
+        action = "pay_extra"
+        if strategy == "snowball":
+            reason = "Smallest balance" if rank == 1 else "Next smallest balance (rollover)"
+        elif strategy == "custom":
+            reason = f"Custom priority #{rank}"
+        else:
+            reason = (
+                f"Highest APR ({c['apr']:.2f}%)"
+                if rank == 1
+                else f"Next highest APR ({c['apr']:.2f}%)"
+            )
+    elif minimum > 0:
+        action = "minimum_only"
+        reason = (
+            f"Minimum only; extra goes to {first_target_name}"
+            if first_target_name and any_extra and (rank is None or rank > 1)
+            else "Minimum only; no extra in budget"
+        )
+    else:
+        action = "minimum_only"
+        reason = "Cycle minimum satisfied"
+    return {
+        "balance_cents": c["balance_cents"],
+        "apr": c["apr"],
+        "priority": c.get("priority", 0),
+        "priority_rank": rank,
+        "action": action,
+        "reason": reason,
+    }
+
+
 def this_month_plan(
     cards: list[dict],
     budget: int,
@@ -314,17 +351,25 @@ def this_month_plan(
     row = res["schedule"][0]
     by_id = {c["id"]: c for c in cards}
     order = _strategy_order([dict(c) for c in cards if c["balance_cents"] > 0], strategy)
+    first_target_name = order[0]["name"] if order else None
+    any_extra = any(
+        (row["payments"].get(str(c["id"]), 0)
+         - min(min(c["min_payment_cents"], c["balance_cents"]), row["payments"].get(str(c["id"]), 0))) > 0
+        for c in order
+    )
     plan = []
-    for c in order:
+    for rank, c in enumerate(order, 1):
         pay = row["payments"].get(str(c["id"]), 0)
         minimum = min(min(c["min_payment_cents"], c["balance_cents"]), pay)
+        extra = pay - minimum
         plan.append(
             {
                 "card_id": c["id"],
                 "name": c["name"],
                 "minimum_cents": minimum,
-                "extra_cents": pay - minimum,
+                "extra_cents": extra,
                 "recommended_cents": pay,
+                **_guidance_fields(c, rank, strategy, minimum, extra, first_target_name, any_extra),
             }
         )
     # include cards that received nothing this month (e.g. underfunded) at the end
@@ -337,6 +382,7 @@ def this_month_plan(
                     "minimum_cents": 0,
                     "extra_cents": 0,
                     "recommended_cents": 0,
+                    **_guidance_fields(c, None, strategy, 0, 0, first_target_name, any_extra),
                 }
             )
     return plan

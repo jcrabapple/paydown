@@ -48,12 +48,20 @@ class SettingsIn(BaseModel):
     cash_floor_cents: int | None = None
     cash_reserve_months: float | None = Field(default=None, ge=0, le=6)
     auto_log_card_payments: bool | None = None
+    sts_reserve_mode: str | None = None
 
     @field_validator("strategy")
     @classmethod
     def _strategy(cls, v):
         if v is not None and v not in ("avalanche", "snowball", "custom"):
             raise ValueError("strategy must be avalanche, snowball or custom")
+        return v
+
+    @field_validator("sts_reserve_mode")
+    @classmethod
+    def _sts_reserve_mode(cls, v):
+        if v is not None and v not in ("minimums", "with_spending", "with_plan"):
+            raise ValueError("sts_reserve_mode must be minimums, with_spending or with_plan")
         return v
 
     @field_validator("buffer_cents")
@@ -568,6 +576,14 @@ class SubscriptionIn(BaseModel):
     next_date: str
     match_text: str | None = None
     note: str | None = None
+    paid_from: str = "cash"
+
+    @field_validator("paid_from")
+    @classmethod
+    def _paid_from(cls, v):
+        if v not in ("cash", "card"):
+            raise ValueError("paid_from must be cash or card")
+        return v
 
     @field_validator("name")
     @classmethod

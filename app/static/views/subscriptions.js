@@ -80,6 +80,7 @@ export function buildSubscriptionsPanel(data, suggestions, refresh, fail) {
     const li = el(`<li>
       <span class="grow"><span class="name">${esc(s.name)}</span>
         <span class="pill bill">${esc(s.cycle)}</span>
+        ${s.paid_from === 'card' ? '<span class="pill off">on card</span>' : ''}
         ${s.source === 'converted' ? '<span class="pill off">was a bill</span>' : ''}
         <span class="small ${soon ? '' : 'muted'}">renews ${esc(fmtDate(s.next_renewal))} (${esc(untilText(s.days_until))})</span>
         ${s.note ? `<span class="small muted">· ${esc(s.note)}</span>` : ''}
@@ -208,6 +209,10 @@ function subDialog(row, done, isNew = false) {
         .map((c) => `<option value="${c}"${(r.cycle || 'monthly') === c ? ' selected' : ''}>${c}</option>`).join('')}</select>`)}
       ${field('Next charge', `<input type="date" name="next_date" required value="${esc(r.next_date || todayISO())}">`,
         'Any past charge date works too; Paydown rolls it forward.')}
+      ${field('Paid from', `<select name="paid_from">
+        <option value="cash"${(r.paid_from || 'cash') === 'cash' ? ' selected' : ''}>Checking</option>
+        <option value="card"${r.paid_from === 'card' ? ' selected' : ''}>Credit card</option>
+      </select>`, 'Checking subscriptions reserve cash in Safe-to-Spend before renewal.')}
       ${field('Bank description contains', `<input name="match_text" maxlength="80" value="${esc(r.match_text || '')}" autocomplete="off">`,
         'Optional. Keeps this out of the "found in your transactions" list.')}
       ${field('Note', `<input name="note" maxlength="200" value="${esc(r.note || '')}" autocomplete="off">`)}`,
@@ -220,6 +225,7 @@ function subDialog(row, done, isNew = false) {
       if (!next) throw new Error('Pick the next charge date.');
       const body = {
         name, amount_cents: cents, cycle: form.elements.cycle.value, next_date: next,
+        paid_from: form.elements.paid_from.value,
         match_text: form.elements.match_text.value.trim() || null,
         note: form.elements.note.value.trim() || null,
       };

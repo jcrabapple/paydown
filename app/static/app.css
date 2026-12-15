@@ -452,6 +452,7 @@ a:hover { text-decoration: underline; }
 .pill.good { background: var(--good-soft); color: var(--good); }
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.info { background: var(--accent-soft); color: var(--accent); }
 
 /* Month view: plan rows */
 .plan-row {

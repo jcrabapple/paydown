@@ -306,7 +306,7 @@ def _pending_out(conn, cash_as_of: datetime | None) -> int:
 
 
 def _plan_rows(conn, month: str) -> list[dict]:
-    """Month plan rows (paid_cents, remaining_cents) plus the card's due_day."""
+    """Month plan rows (paid_cents, remaining_cents) plus guidance and due info."""
     budget = _budget_dict(conn, month)
     settings = db.get_settings(conn)
     engine_cards = _engine_cards(conn, month)
@@ -315,7 +315,11 @@ def _plan_rows(conn, month: str) -> list[dict]:
     paid_by_card: dict[int, int] = {}
     for p in payments:
         paid_by_card[p["card_id"]] = paid_by_card.get(p["card_id"], 0) + p["amount_cents"]
-    card_rows = {c["id"]: c for c in db.list_rows(conn, "cards", "id")}
+    inferred = _inferred_aprs(conn)
+    card_rows = {
+        c["id"]: _apply_effective(c, inferred)
+        for c in db.list_rows(conn, "cards", "id")
+    }
     for row in plan:
         paid = paid_by_card.get(row["card_id"], 0)
         c = card_rows.get(row["card_id"]) or {}
@@ -328,7 +332,49 @@ def _plan_rows(conn, month: str) -> list[dict]:
         row["bank_overdue"] = bool(c.get("bank_overdue"))
         row["sync"] = c.get("sync") or "manual"
         row["name"] = c.get("name", row["name"])
+        row["current_balance_cents"] = c.get("balance_cents", row.get("balance_cents", 0))
+        row["credit_limit_cents"] = c.get("credit_limit_cents")
+        row["apr_effective_source"] = c.get("apr_effective_source", "manual")
+        row["min_source"] = c.get("min_source", "manual")
     return plan
+
+
+def _cards_summary(card_views: list[dict], plan: list[dict], budget: dict) -> dict:
+    open_cards = [c for c in card_views if not c["closed"]]
+    total_bal = sum(c["balance_cents"] for c in open_cards)
+    month_start_bal = sum(r.get("balance_cents", 0) for r in plan)
+    limits = [c["credit_limit_cents"] for c in open_cards if c.get("credit_limit_cents")]
+    total_limit = sum(limits) if limits else None
+    if total_limit:
+        lim_bal = sum(c["balance_cents"] for c in open_cards if c.get("credit_limit_cents"))
+        util = round(lim_bal / total_limit * 100, 1)
+    else:
+        util = None
+    bal_cards = [c for c in open_cards if c["balance_cents"] > 0]
+    bal_total = sum(c["balance_cents"] for c in bal_cards)
+    weighted_apr = (
+        round(sum(c["balance_cents"] * float(c.get("apr") or 0) for c in bal_cards) / bal_total, 1)
+        if bal_total > 0
+        else 0.0
+    )
+    target_row = next((r for r in plan if r.get("action") == "pay_extra"), None)
+    overpaid_off_plan = sum(
+        max(0, r["paid_cents"] - r["recommended_cents"])
+        for r in plan
+        if r.get("extra_cents", 0) == 0
+    )
+    return {
+        "open_count": len(open_cards),
+        "total_balance_cents": total_bal,
+        "month_start_balance_cents": month_start_bal,
+        "total_minimums_cents": budget["minimums_total_cents"],
+        "total_credit_limit_cents": total_limit,
+        "utilization_pct": util,
+        "weighted_apr": weighted_apr,
+        "target_card_id": target_row["card_id"] if target_row else None,
+        "target_card_name": target_row["name"] if target_row else None,
+        "overpaid_off_plan_cents": overpaid_off_plan,
+    }
 
 
 def _rule_text(conn, rule_id: int | None) -> str | None:
@@ -757,6 +803,7 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
         projection["snowball"]["schedule"] = projection["snowball"]["schedule"][:120]
         projection["custom"]["schedule"] = projection["custom"]["schedule"][:120]
         projection["minimums_only"]["schedule"] = projection["minimums_only"]["schedule"][:120]
+        card_views = [_card_view(c, conn) for c in cards]
         return {
             "month": month,
             "budget": budget,
@@ -764,9 +811,10 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
             "plan": plan,
             "paid_total_cents": sum(r["paid_cents"] for r in plan),
             "recommended_total_cents": sum(r["recommended_cents"] for r in plan),
+            "cards_summary": _cards_summary(card_views, plan, budget),
             "projection": projection,
             "cash": _cash_bundle(month, budget, plan),
-            "cards": [_card_view(c, conn) for c in cards],
+            "cards": card_views,
         }
 
     @app.post("/api/month/{month}/use-cash")
@@ -1692,6 +1740,8 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
         # S6: a deposit-confirmed schedule that has missed >= 2 paychecks in a
         # row has probably stopped - say so explicitly.
         extra = extra + paydays.stopped_warnings(payday_info)
+        settings = db.get_settings(conn)
+        subs = db.rows(conn, "SELECT * FROM subscriptions WHERE status = 'active' ORDER BY id")
         result = sts_mod.safe_to_spend(
             today=today,
             now=now,
@@ -1700,14 +1750,46 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
             cash_total_cents=cash_total,
             pending_out_cents=pending_out,
             cash_as_of=cash_as_of,
-            cash_floor_cents=db.get_settings(conn)["cash_floor_cents"] or 0,
+            cash_floor_cents=settings["cash_floor_cents"] or 0,
             goals_set_aside_cents=_goals_set_aside_total(conn),
             bills=bills,
             bill_payments=bill_payments,
             card_rows=card_rows,
             spending_monthly_cents=spending_monthly,
             extra_warnings=extra,
+            subscriptions=subs,
+            sts_reserve_mode=settings.get("sts_reserve_mode") or "minimums",
         )
+        cur_m = current_month()
+        cur_plan = card_rows.get(cur_m) or _plan_rows(conn, cur_m)
+        cur_budget = _budget_dict(conn, cur_m)
+        inferred = _inferred_aprs(conn)
+        open_cards = [
+            _card_view(c, conn, inferred)
+            for c in db.list_rows(conn, "cards", "id")
+            if not c["closed"]
+        ]
+        target_row = next((r for r in cur_plan if r.get("action") == "pay_extra"), None)
+        result["payoff_summary"] = {
+            "total_card_balance_cents": sum(c["balance_cents"] for c in open_cards),
+            "total_minimums_cents": cur_budget["minimums_total_cents"],
+            "strategy": settings["strategy"],
+            "month_paid_cents": sum(r["paid_cents"] for r in cur_plan),
+            "month_recommended_cents": sum(r["recommended_cents"] for r in cur_plan),
+            "target_card": (
+                {
+                    "card_id": target_row["card_id"],
+                    "name": target_row["name"],
+                    "balance_cents": target_row.get("current_balance_cents", target_row["balance_cents"]),
+                    "apr": target_row["apr"],
+                    "recommended_cents": target_row["recommended_cents"],
+                    "remaining_cents": target_row["remaining_cents"],
+                    "reason": target_row["reason"],
+                }
+                if target_row
+                else None
+            ),
+        }
         result["accounts"] = [
             {
                 "id": a["id"],
@@ -1794,6 +1876,22 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
                      "extra_remaining_cents": max(0, remaining - min_rem),
                      "status": "paid" if remaining == 0 else "due"}
                 )
+        for s in db.rows(conn, "SELECT * FROM subscriptions WHERE status = 'active' ORDER BY id"):
+            d0 = subs_mod.next_renewal(s["next_date"], s["cycle"], today)
+            paid_from = s.get("paid_from") or "cash"
+            seen_dates: set[date] = set()
+            step = 0
+            while True:
+                d = d0 if step == 0 else subs_mod.advance(d0, s["cycle"], step)
+                if d > end or d in seen_dates:
+                    break
+                seen_dates.add(d)
+                step += 1
+                rows.append(
+                    {"date": d.isoformat(), "kind": "subscription", "id": s["id"],
+                     "name": s["name"], "amount_cents": s["amount_cents"],
+                     "status": "on_card" if paid_from == "card" else "due"}
+                )
         for g in db.rows(conn, "SELECT * FROM goals WHERE active = 1 AND target_date IS NOT NULL"):
             d = date.fromisoformat(g["target_date"])
             if today <= d <= end:
@@ -1803,7 +1901,7 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
                      "name": g["name"], "amount_cents": max(0, g["target_cents"] - set_aside),
                      "status": "target"}
                 )
-        kind_order = {"payday": 0, "bill": 1, "card": 2, "goal": 3}
+        kind_order = {"payday": 0, "bill": 1, "subscription": 2, "card": 3, "goal": 4}
         rows.sort(key=lambda r: (r["date"], kind_order[r["kind"]], r["id"]))
         return rows
 
@@ -1893,9 +1991,10 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
         try:
             conn.execute(
                 "INSERT INTO subscriptions (name, amount_cents, cycle, next_date, match_text, "
-                "source, created_at) VALUES (?, ?, 'monthly', ?, ?, 'converted', ?)",
+                "paid_from, source, created_at) VALUES (?, ?, 'monthly', ?, ?, ?, 'converted', ?)",
                 (exp["name"], exp["amount_cents"], nxt.isoformat(),
-                 (exp.get("match_text") or "").strip().lower() or None, clock.now_iso()),
+                 (exp.get("match_text") or "").strip().lower() or None,
+                 exp.get("paid_from") or "cash", clock.now_iso()),
             )
             new_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
             conn.execute("UPDATE expenses SET active = 0 WHERE id = ?", (expense_id,))
@@ -2037,6 +2136,7 @@ def create_app(db_path: str, user: str = "paydown", password: str = "", plaid=No
             "plan": bundle["plan"],
             "paid_total_cents": bundle["paid_total_cents"],
             "recommended_total_cents": bundle["recommended_total_cents"],
+            "cards_summary": bundle["cards_summary"],
             "projection": bundle["projection"],
             "cash": bundle["cash"],
             "cards": bundle["cards"],

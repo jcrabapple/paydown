@@ -31,6 +31,11 @@ export async function settingsView(main) {
       <legend>Cash reserve &amp; automation</legend>
       ${field('Cash floor ($)', moneyInput('cash_floor', `value="${((settings.cash_floor_cents || 0) / 100).toFixed(2)}"`), 'Kept in checking before any cash counts as spare.')}
       ${field('Reserve (months of essentials)', `<input class="num-input" name="cash_reserve_months" inputmode="decimal" value="${settings.cash_reserve_months ?? 1.0}">`, 'Months of bills, spending and minimums kept in cash (0–6).')}
+      ${field('Safe-to-Spend reserves', `<select name="sts_reserve_mode">
+        <option value="minimums"${(settings.sts_reserve_mode || 'minimums') === 'minimums' ? ' selected' : ''}>Bills, card minimums, goals &amp; cash floor (default)</option>
+        <option value="with_spending"${settings.sts_reserve_mode === 'with_spending' ? ' selected' : ''}>+ Budgeted everyday spending until payday</option>
+        <option value="with_plan"${settings.sts_reserve_mode === 'with_plan' ? ' selected' : ''}>+ Everyday spending &amp; planned extra card payments</option>
+      </select>`, 'Controls what Today subtracts from cash to calculate your headline Safe-to-Spend.')}
       <label class="field"><span class="lbl">Log card payments from my bank automatically</span>
         <input type="checkbox" name="auto_log_card_payments"${settings.auto_log_card_payments === undefined || settings.auto_log_card_payments ? ' checked' : ''}>
         <span class="hint">When a card payment shows up in your bank feed, record it on the card for you.</span>
@@ -62,6 +67,7 @@ export async function settingsView(main) {
         extra_override_cents: override,
         cash_floor_cents: cashFloor,
         cash_reserve_months: reserve,
+        sts_reserve_mode: f.elements.sts_reserve_mode.value,
         auto_log_card_payments: f.elements.auto_log_card_payments.checked,
       });
       toast('Saved.');

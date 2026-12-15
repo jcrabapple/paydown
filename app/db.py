@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   next_date TEXT NOT NULL,
   match_text TEXT,
   note TEXT,
+  paid_from TEXT NOT NULL DEFAULT 'cash',
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','cancelled')),
   cancelled_on TEXT,
   source TEXT NOT NULL DEFAULT 'manual',
@@ -216,6 +217,8 @@ def _migrate(conn) -> None:
         conn.execute("ALTER TABLE settings ADD COLUMN cash_reserve_months REAL NOT NULL DEFAULT 1.0")
     if scols and "auto_log_card_payments" not in scols:
         conn.execute("ALTER TABLE settings ADD COLUMN auto_log_card_payments INTEGER NOT NULL DEFAULT 1")
+    if scols and "sts_reserve_mode" not in scols:
+        conn.execute("ALTER TABLE settings ADD COLUMN sts_reserve_mode TEXT NOT NULL DEFAULT 'minimums'")
     # month_adjustments.kind (manual | cash)
     acols = {r[1] for r in conn.execute("PRAGMA table_info(month_adjustments)")}
     if acols and "kind" not in acols:
@@ -245,6 +248,9 @@ def _migrate(conn) -> None:
     # phase 4 (SAFE.md): pay schedules, transactions, deposit rules, bills, goals
     conn.executescript(SAFE_SCHEMA)
     conn.executescript(SUBSCRIPTIONS_SCHEMA)
+    subcols = {r[1] for r in conn.execute("PRAGMA table_info(subscriptions)")}
+    if subcols and "paid_from" not in subcols:
+        conn.execute("ALTER TABLE subscriptions ADD COLUMN paid_from TEXT NOT NULL DEFAULT 'cash'")
     ecols = {r[1] for r in conn.execute("PRAGMA table_info(expenses)")}
     if ecols and "paid_from" not in ecols:
         conn.execute("ALTER TABLE expenses ADD COLUMN paid_from TEXT NOT NULL DEFAULT 'cash'")

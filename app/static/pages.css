@@ -106,8 +106,8 @@ details.spend-panel {
 /* ---- Budget: overview metrics strip + allocation bar legend ---- */
 .budget-overview .overview-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 0.9rem;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 0.85rem;
   margin-bottom: 0.9rem;
 }
 .budget-overview .metric {
@@ -140,6 +140,64 @@ details.spend-panel {
 .budget-overview .alloc-legend .swatch.subs { background: #0e7d8c; }
 .budget-overview .alloc-legend .swatch.mins { background: var(--warn); }
 .budget-overview .alloc-legend .swatch.extra { background: var(--extra); }
+.budget-overview .alloc-legend .swatch.leftover { background: var(--surface-3); border: 1px solid var(--border); }
+
+/* ---- Today: Safe-to-Spend tiers + payoff focus strip ---- */
+.sts-tiers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem 0.9rem;
+  margin: 0.65rem auto 0;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.sts-tier {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.22rem 0.7rem;
+}
+.payoff-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.25rem;
+  border-left: 4px solid var(--extra);
+}
+.payoff-strip .ps-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+.payoff-strip .ps-k {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.payoff-strip .ps-v {
+  font-weight: 700;
+  font-size: 0.98rem;
+  font-variant-numeric: tabular-nums;
+}
+.payoff-strip .ps-focus { flex: 1 1 220px; min-width: 0; }
+.payoff-strip .btn { margin-left: auto; }
+
+/* ---- Month: guidance metadata line on plan rows ---- */
+.plan-meta {
+  font-size: 0.84rem;
+  color: var(--muted);
+  margin: 0.22rem 0 0.1rem;
+  font-variant-numeric: tabular-nums;
+}
+.up-date .list li { align-items: flex-start; }
+.up-date .list li > .num { white-space: nowrap; text-align: right; }
+
+/* ---- Accounts: sparkline caption ---- */
+.spark-wrap { margin-top: 0.35rem; }
+.spark-wrap .spark { display: block; width: 100%; max-width: 240px; height: 36px; }
 
 /* ---- Budget: unified Income & Pay Schedule panel ---- */
 .panel-divider {

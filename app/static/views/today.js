@@ -37,6 +37,8 @@ export async function todayView(main) {
 
   main.innerHTML = '';
   main.appendChild(hero(sts, trend));
+  const focus = payoffFocusStrip(sts);
+  if (focus) main.appendChild(focus);
   main.appendChild(todoStrip(sts, unlogged, deposits, schedules, cashAccounts, refresh, logAll));
   const twoCol = el('<div class="grid-2"></div>');
   twoCol.appendChild(beforePaydayPanel(sts, refresh));
@@ -66,6 +68,7 @@ export async function todayView(main) {
 function hero(sts, trend) {
   const amt = sts.safe_to_spend_cents;
   const neg = amt < 0;
+  const mode = sts.sts_reserve_mode || 'minimums';
   let sub;
   const pd = sts.payday;
   if (pd && pd.status === 'today') {
@@ -73,7 +76,7 @@ function hero(sts, trend) {
   } else if (pd && pd.status === 'late') {
     sub = `Paycheck expected ${esc(fmtDay(pd.date))}, not seen yet`;
   } else if (pd) {
-    sub = `about <strong class="num">${usd(sts.per_day_cents)}</strong> a day until ${esc(fmtDay(pd.date))} (${sts.days_until} day${sts.days_until === 1 ? '' : 's'})`;
+    sub = `Until ${esc(fmtDay(pd.date))} (${sts.days_until} day${sts.days_until === 1 ? '' : 's'})`;
   } else {
     const d = new Date(`${sts.horizon}T12:00:00`);
     sub = `Until ${esc(MONTHS[d.getMonth()])} ${d.getDate()} · <a href="#/budget">add your pay schedule</a> for a more accurate number`;
@@ -81,6 +84,19 @@ function hero(sts, trend) {
   const allowance = pd && pd.status !== 'today' && pd.status !== 'late'
     ? `<span class="pill good num">${usd(sts.per_day_cents)}/day</span>`
     : '';
+  const tiers = [];
+  if (mode === 'minimums' && (sts.planned_spending_cents || 0) > 0) {
+    const sp = sts.after_spending_cents;
+    tiers.push(`<span class="sts-tier">After budgeted spending (${usd(sts.planned_spending_cents)}): <strong class="num ${sp < 0 ? 'bad' : ''}">${usd(sp)}</strong></span>`);
+  }
+  if (mode !== 'with_plan' && (sts.planned_extra_cents || 0) > 0 && sts.after_plan_cents !== undefined) {
+    const pl = sts.after_plan_cents;
+    tiers.push(`<span class="sts-tier">After planned extra (${usd(sts.planned_extra_cents)}): <strong class="num ${pl < 0 ? 'bad' : 'good'}">${usd(pl)}</strong></span>`);
+  }
+  const tiersHtml = tiers.length ? `<div class="sts-tiers">${tiers.join('')}</div>` : '';
+  const heroLabel = mode === 'with_plan'
+    ? 'Safe to spend (after plan)'
+    : (mode === 'with_spending' ? 'Safe to spend (after spending)' : 'Safe to spend');
   const growth = growthNote(trend);
   const todaySub = sts.today ? ` · ${esc(fmtDay(sts.today))}` : '';
   const head = el(`<div class="page-head">
@@ -88,12 +104,13 @@ function hero(sts, trend) {
     ${todaySub ? `<span class="page-sub muted small">${todaySub.slice(3)}</span>` : ''}
   </div>`);
   const section = el(`<section class="sts-hero panel ${neg ? 'short' : ''}">
-    <span class="sts-label">Safe to spend</span>
+    <span class="sts-label">${heroLabel}</span>
     ${neg
       ? `<span class="sts-amount">Short by ${usd(-amt)}</span>`
       : `<span class="sts-amount num">${usd(amt)}</span>`}
     <span class="sts-sub">${sub}</span>
     ${allowance}
+    ${tiersHtml}
   </section>`);
   if (growth) section.appendChild(growth);
   section.appendChild(breakdown(sts));
@@ -101,6 +118,33 @@ function hero(sts, trend) {
   frag.appendChild(head);
   frag.appendChild(section);
   return frag;
+}
+
+function payoffFocusStrip(sts) {
+  const ps = sts.payoff_summary;
+  if (!ps || !(ps.total_card_balance_cents > 0)) return null;
+  const tc = ps.target_card;
+  const focusHtml = tc
+    ? `<span class="ps-v">Pay extra on ${esc(tc.name)} <span class="pill extra">${esc(tc.reason)}</span></span>
+       <span class="small muted num">${usd(tc.remaining_cents)} left of ${usd(tc.recommended_cents)} recommended</span>`
+    : `<span class="ps-v">Minimums only this month</span>`;
+  return el(`<section class="panel payoff-strip" aria-label="Credit card payoff focus">
+    <div class="ps-stat">
+      <span class="ps-k">Total card debt</span>
+      <span class="ps-v num">${usd(ps.total_card_balance_cents)}</span>
+      <span class="small muted num">min ${usd(ps.total_minimums_cents)}/mo</span>
+    </div>
+    <div class="ps-stat">
+      <span class="ps-k">Month payoff</span>
+      <span class="ps-v num">${usd(ps.month_paid_cents)} / ${usd(ps.month_recommended_cents)}</span>
+      <span class="small muted">${esc(ps.strategy)}</span>
+    </div>
+    <div class="ps-stat ps-focus">
+      <span class="ps-k">Focus card</span>
+      ${focusHtml}
+    </div>
+    <a class="btn small" href="#/month">Open Month plan →</a>
+  </section>`);
 }
 
 /* ---------- Growth note (Round 3 R2) ---------- */
@@ -185,23 +229,29 @@ function todoStrip(sts, unlogged, deposits, schedules, cashAccounts, refresh, lo
 
 function breakdown(sts) {
   const billRes = (sts.obligations || []).filter((o) => o.kind === 'bill' && o.reserved).reduce((s, o) => s + o.amount_cents, 0);
+  const subRes = (sts.obligations || []).filter((o) => o.kind === 'subscription' && o.reserved).reduce((s, o) => s + o.amount_cents, 0);
   const cardRes = (sts.obligations || []).filter((o) => o.kind === 'card' && o.reserved).reduce((s, o) => s + o.amount_cents, 0);
-  const logged = Math.max(0, sts.cash_total_cents + (sts.pending_out_cents || 0) + billRes + cardRes
-    + (sts.goals_set_aside_cents || 0) + (sts.cash_floor_cents || 0) - sts.safe_to_spend_cents);
-  // "card payments logged, not yet at the bank" = pending_out
+  const mode = sts.sts_reserve_mode || 'minimums';
   const pending = sts.pending_out_cents || 0;
   const rows = [];
 
   rows.push(`<div class="w-row"><span>Cash in checking &amp; savings</span><span class="val">${usd(sts.cash_total_cents)}</span></div>`);
   if (pending > 0) rows.push(`<div class="w-row sub minus"><span>Card payments logged, not yet at the bank</span><span class="val">${usd(pending)}</span></div>`);
   rows.push(`<div class="w-row sub minus"><span>Bills before payday</span><span class="val">${usd(billRes)}</span></div>`);
+  if (subRes > 0) rows.push(`<div class="w-row sub minus"><span>Subscriptions before payday</span><span class="val">${usd(subRes)}</span></div>`);
   rows.push(`<div class="w-row sub minus"><span>Card minimums before payday</span><span class="val">${usd(cardRes)}</span></div>`);
   if ((sts.goals_set_aside_cents || 0) > 0) rows.push(`<div class="w-row sub minus"><span>Set aside for goals</span><span class="val">${usd(sts.goals_set_aside_cents)}</span></div>`);
   if ((sts.cash_floor_cents || 0) > 0) rows.push(`<div class="w-row sub minus"><span>Cash floor</span><span class="val">${usd(sts.cash_floor_cents)}</span></div>`);
+  if ((mode === 'with_spending' || mode === 'with_plan') && (sts.planned_spending_cents || 0) > 0) {
+    rows.push(`<div class="w-row sub minus"><span>Budgeted everyday spending</span><span class="val">${usd(sts.planned_spending_cents)}</span></div>`);
+  }
+  if (mode === 'with_plan' && (sts.planned_extra_cents || 0) > 0) {
+    rows.push(`<div class="w-row sub minus"><span>Planned extra card payments</span><span class="val">${usd(sts.planned_extra_cents)}</span></div>`);
+  }
   rows.push(`<div class="w-row total"><span>= Safe to spend</span><span class="val">${usd(sts.safe_to_spend_cents)}</span></div>`);
-  // Planned extra is informational — planned, not owed — never subtracted.
-  if ((sts.planned_extra_cents || 0) > 0) {
-    rows.push(`<div class="w-row extra-line"><span>Planned extra card payments (optional)</span><span class="val">${usd(sts.planned_extra_cents)}</span></div>`);
+  // Planned extra is informational when not subtracted in the selected mode.
+  if (mode !== 'with_plan' && (sts.planned_extra_cents || 0) > 0) {
+    rows.push(`<div class="w-row extra-line"><span>Planned extra card payments (not subtracted)</span><span class="val">${usd(sts.planned_extra_cents)}</span></div>`);
   }
 
   const planned = sts.planned_spending_cents || 0;
@@ -209,13 +259,15 @@ function breakdown(sts) {
   let plannedLine;
   if (planned === 0) {
     plannedLine = `No everyday spending in your budget yet. <a href="#/budget">Add groceries, gas, etc. on Budget</a>.`;
+  } else if (mode === 'with_spending' || mode === 'with_plan') {
+    plannedLine = `Budgeted everyday spending until payday (${usd(planned)}) is already reserved above.`;
   } else if (stss >= planned) {
     plannedLine = `Planned spending until payday: ${usd(planned)} — covered.`;
   } else {
     plannedLine = `Planned spending until payday: ${usd(planned)} — <strong class="bad">${usd(planned - stss)} short</strong>.`;
   }
 
-  const resTotal = sts.obligations_total_cents || (billRes + cardRes);
+  const resTotal = sts.total_deducted_cents ?? (sts.obligations_total_cents || (billRes + subRes + cardRes));
   const det = el(`<details class="sub-disclosure sts-breakdown">
     <summary><span>How this is calculated</span><span class="muted small num">${usd(sts.cash_total_cents)} cash − ${usd(resTotal)} reserved</span></summary>
     <div class="waterfall">${rows.join('')}</div>
@@ -232,7 +284,7 @@ function breakdown(sts) {
 const OB_PILL = {
   due: ['warn', 'due'],
   overdue: ['bad', 'overdue'],
-  covered: ['good', 'min paid'],
+  covered: ['info', 'min paid · extra planned'],
   paid: ['good', 'paid'],
   on_card: ['off', 'on card'],
   spread: ['off', 'spread'],
@@ -249,14 +301,18 @@ function beforePaydayPanel(sts, refresh) {
     box.appendChild(el('<p class="small muted">Nothing is due before your next payday.</p>'));
     return panel;
   }
-  const ul = el('<ul class="list"></ul>');
-  for (const o of obs) {
+  const isActionable = (o) => o.status === 'overdue' || o.status === 'due' || o.status === 'spread';
+  const actionable = obs.filter(isActionable);
+  const settled = obs.filter((o) => !isActionable(o));
+
+  const renderRow = (o) => {
     const [pillClass, pillText] = OB_PILL[o.status] || ['off', o.status];
+    const kindTag = o.kind === 'subscription' ? ' · subscription' : '';
     const extra = o.kind === 'card' && o.extra_remaining_cents > 0
       ? `<span class="muted small num">+$${(o.extra_remaining_cents / 100).toFixed(2)} extra planned</span>` : '';
     const li = el(`<li>
       <span class="grow"><span class="name">${esc(o.name)}</span>
-        <span class="muted small">${esc(fmtDay(o.date))}${o.undated ? ' · undated' : ''}</span>
+        <span class="muted small">${esc(fmtDay(o.date))}${o.undated ? ' · undated' : ''}${kindTag}</span>
         ${extra}</span>
       <span class="num">${usd(o.amount_cents)}</span>
       <span class="pill ${pillClass}">${esc(pillText)}</span>
@@ -279,13 +335,30 @@ function beforePaydayPanel(sts, refresh) {
         refresh();
       });
       act.appendChild(b);
-    } else if (o.kind === 'card' && (o.status === 'due' || o.status === 'overdue')) {
-      const a = el(`<a class="linklike" href="#/month/${esc(o.date.slice(0, 7))}">Log payment</a>`);
+    } else if (o.kind === 'card' && (o.status === 'due' || o.status === 'overdue' || o.status === 'covered')) {
+      const a = el(`<a class="btn small" href="#/month/${esc(o.date.slice(0, 7))}">Log payment</a>`);
       act.appendChild(a);
     }
-    ul.appendChild(li);
+    return li;
+  };
+
+  if (actionable.length) {
+    const ul = el('<ul class="list"></ul>');
+    for (const o of actionable) ul.appendChild(renderRow(o));
+    box.appendChild(ul);
   }
-  box.appendChild(ul);
+  if (settled.length) {
+    if (actionable.length && settled.length > 2) {
+      const det = el(`<details class="sub-disclosure"><summary>Settled this cycle (${settled.length})</summary><ul class="list"></ul></details>`);
+      const sul = det.querySelector('ul');
+      for (const o of settled) sul.appendChild(renderRow(o));
+      box.appendChild(det);
+    } else {
+      const ul = el('<ul class="list"></ul>');
+      for (const o of settled) ul.appendChild(renderRow(o));
+      box.appendChild(ul);
+    }
+  }
   return panel;
 }
 
@@ -608,7 +681,8 @@ function labelDialog(d, activeSchedules, refresh) {
 
 /* ---------- Coming up ---------- */
 
-const KIND_ORDER = { payday: 0, bill: 1, card: 2, goal: 3 };
+const KIND_ORDER = { payday: 0, bill: 1, subscription: 2, card: 3, goal: 4 };
+const KIND_LABEL = { payday: 'payday', bill: 'bill', subscription: 'sub', card: 'card', goal: 'goal' };
 
 function upcomingPanel(upcoming) {
   const panel = el(`<section class="panel">
@@ -646,7 +720,7 @@ function upcomingPanel(upcoming) {
     const isPayday = r.kind === 'payday';
     const li = el(`<li class="${isPayday ? 'up-payday' : ''}">
       <span class="grow"><span class="name">${esc(r.name)}</span>
-        <span class="pill ${isPayday ? 'extra' : 'off'}">${esc(r.kind)}</span></span>
+        <span class="pill ${isPayday ? 'extra' : 'off'}">${esc(KIND_LABEL[r.kind] || r.kind)}</span></span>
       ${r.kind === 'card' && r.min_remaining_cents != null
         ? `<span class="num">${usd(r.min_remaining_cents)}${r.extra_remaining_cents > 0 ? `<br><span class="small muted">+${usd(r.extra_remaining_cents)} extra planned</span>` : ''}</span>`
         : `<span class="num">${usd(r.amount_cents)}</span>`}

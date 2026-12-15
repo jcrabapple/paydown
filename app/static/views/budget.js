@@ -183,37 +183,42 @@ export async function budgetView(main) {
   function refresh() { window.dispatchEvent(new HashChangeEvent('hashchange')); }
 }
 
-/** Top overview: 4 summary metrics + stacked allocation bar with legend. */
+/** Top overview: 5 summary metrics + stacked allocation bar with legend. */
 function overviewPanel(b, v) {
+  const leftover = Math.max(0, v('leftover_cents'));
   const panel = el(`<section class="panel budget-overview">
     <div class="overview-metrics">
       <div class="metric"><span class="m-label">Monthly income</span><span class="m-value num">${usd(v('income_total_cents'))}</span></div>
       <div class="metric"><span class="m-label">Bills &amp; subs</span><span class="m-value num">${usd(v('bills_total_cents') + v('subscriptions_total_cents'))}</span></div>
-      <div class="metric"><span class="m-label">Spending &amp; mins</span><span class="m-value num">${usd(v('spending_total_cents') + v('minimums_total_cents'))}</span></div>
+      <div class="metric"><span class="m-label">Spending</span><span class="m-value num">${usd(v('spending_total_cents'))}</span></div>
+      <div class="metric"><span class="m-label">Card minimums</span><span class="m-value num">${usd(v('minimums_total_cents'))}</span></div>
       <div class="metric"><span class="m-label">Extra to debt</span><span class="m-value num">${usd(v('extra_cents'))}</span></div>
     </div>
     <div class="alloc-bar" role="img" aria-label="How your monthly income is allocated">
       <div class="alloc-seg bills"></div>
-      <div class="alloc-seg spending"></div>
       <div class="alloc-seg subs"></div>
+      <div class="alloc-seg spending"></div>
       <div class="alloc-seg mins"></div>
       <div class="alloc-seg extra"></div>
+      ${leftover > 0 ? '<div class="alloc-seg leftover"></div>' : ''}
     </div>
     <div class="alloc-legend">
       <span><span class="swatch bills"></span> Bills</span>
-      <span><span class="swatch spending"></span> Spending</span>
       <span><span class="swatch subs"></span> Subscriptions</span>
+      <span><span class="swatch spending"></span> Spending</span>
       <span><span class="swatch mins"></span> Card minimums</span>
       <span><span class="swatch extra"></span> Extra to debt</span>
+      ${leftover > 0 ? `<span><span class="swatch leftover"></span> Unassigned (${usd(leftover)})</span>` : ''}
     </div>
   </section>`);
   // Set segment widths via CSSOM (CSP forbids inline style attributes in HTML).
   const income = Math.max(1, v('income_total_cents'));
   const segs = panel.querySelectorAll('.alloc-seg');
   const shares = [
-    v('bills_total_cents'), v('spending_total_cents'), v('subscriptions_total_cents'),
+    v('bills_total_cents'), v('subscriptions_total_cents'), v('spending_total_cents'),
     v('minimums_total_cents'), v('extra_cents'),
   ];
+  if (leftover > 0) shares.push(leftover);
   shares.forEach((cents, i) => segs[i].style.setProperty('width', `${Math.min(100, (cents / income) * 100)}%`));
   return panel;
 }

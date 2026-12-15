@@ -8,13 +8,13 @@ function pathFrom(points) {
 }
 
 /** Balance-history sparkline. history: [{logged_on, balance_cents}] (any order). */
-export function sparkline(history, { w = 150, h = 40 } = {}) {
+export function sparkline(history, { w = 220, h = 36 } = {}) {
   const pts = (history || [])
     .slice()
     .sort((a, b) => (a.logged_on < b.logged_on ? -1 : 1))
     .map((p) => p.balance_cents);
   if (pts.length < 2) {
-    return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="Not enough history yet"></svg>`;
+    return '';
   }
   const min = Math.min(...pts);
   const max = Math.max(...pts);
@@ -25,8 +25,9 @@ export function sparkline(history, { w = 150, h = 40 } = {}) {
   ]);
   const line = pathFrom(coords);
   const area = `${line} L${coords[coords.length - 1][0].toFixed(1)},${h} L${coords[0][0].toFixed(1)},${h} Z`;
-  const label = `Balance from ${usd0(max)} to ${usd0(pts[pts.length - 1])}`;
-  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${label}">
+  const label = `Balance from ${usd0(max)} to ${usd0(pts[pts.length - 1])} across ${pts.length} snapshots`;
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" role="img" aria-label="${label}">
+    <title>${label}</title>
     <path class="spark-area" d="${area}"></path>
     <path class="spark-line" d="${line}"></path>
   </svg>`;

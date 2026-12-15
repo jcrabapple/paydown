@@ -104,13 +104,18 @@ def test_doc_json_example_reproduced():
              "extra_remaining_cents": 0},
         ],
         "obligations_total_cents": 197000,
+        "subscriptions_due_cents": 0,
         # S1: planned extra across card obligations (informational, not subtracted).
         # This fixture's row has no min_remaining_cents, so the whole remaining
         # counts as owed and the planned extra is 0.
         "planned_extra_cents": 0,
         "goals_set_aside_cents": 45000,
         "cash_floor_cents": 0,
+        "sts_reserve_mode": "minimums",
+        "total_deducted_cents": 242000,
         "safe_to_spend_cents": 170300,
+        "after_spending_cents": 151633,
+        "after_plan_cents": 151633,
         "per_day_cents": 24328,
         "planned_spending_cents": 18667,
         "warnings": [],

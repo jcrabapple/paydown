@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from app.engine import round_half_up_cents
 from app.bills import due_dates
+from app.subscriptions import advance as sub_advance, next_renewal as sub_next_renewal
 
 STALE_BALANCE_DAYS = 3
 
@@ -65,6 +66,8 @@ def safe_to_spend(
     card_rows: dict,  # 'YYYY-MM' -> rows
     spending_monthly_cents: int,
     extra_warnings: list[dict],
+    subscriptions: list[dict] | tuple[()] = (),
+    sts_reserve_mode: str = "minimums",
 ) -> dict:
     today = _as_date(today)
     payday = payday_info.get("payday")
@@ -160,6 +163,34 @@ def safe_to_spend(
                     "amount_cents": b["amount_cents"],
                     "status": "on_card",
                     "reserved": False,
+                    "undated": False,
+                }
+            )
+
+    # Active subscriptions renewing in [today, bill_end].
+    for s in subscriptions:
+        if s.get("status", "active") != "active":
+            continue
+        d0 = sub_next_renewal(s["next_date"], s["cycle"], today)
+        paid_from = s.get("paid_from") or "cash"
+        seen_dates: set[date] = set()
+        step = 0
+        while True:
+            d = d0 if step == 0 else sub_advance(d0, s["cycle"], step)
+            if d > bill_end or d in seen_dates:
+                break
+            seen_dates.add(d)
+            step += 1
+            on_card = paid_from == "card"
+            obligations.append(
+                {
+                    "kind": "subscription",
+                    "id": s["id"],
+                    "name": s["name"],
+                    "date": d.isoformat(),
+                    "amount_cents": s["amount_cents"],
+                    "status": "on_card" if on_card else "due",
+                    "reserved": not on_card,
                     "undated": False,
                 }
             )
@@ -345,28 +376,44 @@ def safe_to_spend(
                     }
                 )
 
+    kind_order = {"bill": 0, "subscription": 1, "card": 2}
     obligations.sort(
-        key=lambda o: (o["date"], 0 if o["kind"] == "bill" else 1, o["id"])
+        key=lambda o: (o["date"], kind_order.get(o["kind"], 9), o["id"])
     )
     obligations_total = sum(o["amount_cents"] for o in obligations if o["reserved"])
+    subscriptions_due_cents = sum(
+        o["amount_cents"] for o in obligations if o["kind"] == "subscription" and o["reserved"]
+    )
     # S1: planned extra across card obligations in the window. Informational
-    # only - it is NOT subtracted from safe-to-spend (extra is planned, the
-    # debt budget already funds it).
+    # only in 'minimums' mode; subtracted when sts_reserve_mode == 'with_plan'.
     planned_extra_cents = sum(
         o.get("extra_remaining_cents", 0) for o in obligations if o["kind"] == "card"
     )
-
-    safe = (
-        cash_total_cents
-        - pending_out_cents
-        - obligations_total
-        - goals_set_aside_cents
-        - cash_floor_cents
-    )
-    per_day = max(0, safe) // window_days
     planned = round_half_up_cents(
         spending_monthly_cents * min(window_days, dim) / dim
     )
+
+    base_deducted = (
+        pending_out_cents
+        + obligations_total
+        + goals_set_aside_cents
+        + cash_floor_cents
+    )
+    base_safe = cash_total_cents - base_deducted
+    after_spending = base_safe - planned
+    after_plan = base_safe - planned - planned_extra_cents
+
+    mode = sts_reserve_mode if sts_reserve_mode in ("minimums", "with_spending", "with_plan") else "minimums"
+    if mode == "with_plan":
+        total_deducted = base_deducted + planned + planned_extra_cents
+        safe = after_plan
+    elif mode == "with_spending":
+        total_deducted = base_deducted + planned
+        safe = after_spending
+    else:
+        total_deducted = base_deducted
+        safe = base_safe
+    per_day = max(0, safe) // window_days
 
     # Warnings, in a stable order.
     if payday and payday.get("status") == "late":
@@ -420,10 +467,15 @@ def safe_to_spend(
         "cash_as_of": _iso(cash_as_of),
         "obligations": obligations,
         "obligations_total_cents": obligations_total,
+        "subscriptions_due_cents": subscriptions_due_cents,
         "planned_extra_cents": planned_extra_cents,
         "goals_set_aside_cents": goals_set_aside_cents,
         "cash_floor_cents": cash_floor_cents,
+        "sts_reserve_mode": mode,
+        "total_deducted_cents": total_deducted,
         "safe_to_spend_cents": safe,
+        "after_spending_cents": after_spending,
+        "after_plan_cents": after_plan,
         "per_day_cents": per_day,
         "planned_spending_cents": planned,
         "warnings": warnings,

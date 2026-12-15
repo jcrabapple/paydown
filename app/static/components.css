@@ -65,6 +65,7 @@
 .alloc-seg.subs { background: #0e7d8c; }
 .alloc-seg.mins { background: var(--warn); }
 .alloc-seg.extra { background: var(--extra); }
+.alloc-seg.leftover { background: var(--surface-3); }
 
 /* Sub-disclosure box inside a panel */
 details.sub-disclosure {
